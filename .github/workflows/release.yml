@@ -1,0 +1,51 @@
+# Every push to main that touches the app builds Cursors.exe and publishes it as a release.
+# Installed copies read version.txt from the latest release on launch and update themselves.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [Cursors.cs, build.ps1, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set version number
+        shell: pwsh
+        run: |
+          $n = "${{ github.run_number }}"
+          $src = Get-Content Cursors.cs -Raw -Encoding utf8
+          if ($src -notmatch 'public static readonly int Build = 0;') { throw 'Version field not found in Cursors.cs' }
+          $src = $src -replace 'public static readonly int Build = 0;', "public static readonly int Build = $n;"
+          [IO.File]::WriteAllText("$PWD\Cursors.cs", $src, (New-Object Text.UTF8Encoding $false))
+          [IO.File]::WriteAllText("$PWD\version.txt", $n)
+          "N=$n" >> $env:GITHUB_ENV
+
+      - name: Build
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Check every cursor loads
+        shell: pwsh
+        run: |
+          $failed = Select-String -Path muestra/comprobacion.txt -Pattern '^FALLA'
+          if ($failed) { $failed; throw 'Windows cannot load some cursors' }
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message }}
+        run: |
+          gh release create "v1.$env:N" dist/Cursors.exe version.txt --title "Cursors 1.$env:N" --notes "$env:NOTES" --latest
